@@ -36,6 +36,7 @@ var (
 	winspool            = windows.NewLazySystemDLL("winspool.drv")
 	procStartDocPrinter = winspool.NewProc("StartDocPrinterW")
 	procAbortPrinter    = winspool.NewProc("AbortPrinter")
+	procGetJob          = winspool.NewProc("GetJobW")
 )
 
 func List() ([]string, error) { return printer.ReadNames() }
@@ -143,6 +144,23 @@ func (p *nativePrinter) Abort() error {
 }
 func (p *nativePrinter) Close() error { return printer.ClosePrinter(p.h) }
 
+func (p *nativePrinter) jobInfo(jobID uint32) (printer.JobInfo, error) {
+	buf := make([]byte, int(unsafe.Sizeof(printer.JOB_INFO_1{})))
+	for {
+		var needed uint32
+		result, _, callErr := procGetJob.Call(uintptr(p.h), uintptr(jobID), 1,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(unsafe.Pointer(&needed)))
+		if result != 0 {
+			job := (*printer.JOB_INFO_1)(unsafe.Pointer(&buf[0]))
+			return printer.JobInfo{StatusCode: job.StatusCode, TotalPages: job.TotalPages, PagesPrinted: job.PagesPrinted}, nil
+		}
+		if err := win32CallError(callErr); !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || uint64(needed) <= uint64(len(buf)) {
+			return printer.JobInfo{}, err
+		}
+		buf = make([]byte, needed)
+	}
+}
+
 func submitRaw(p spoolPrinter, printerName string, data []byte, log LogFunc) (jobID uint32, retErr error) {
 	jobStarted := false
 	defer func() {
@@ -207,53 +225,51 @@ func submitRaw(p spoolPrinter, printerName string, data []byte, log LogFunc) (jo
 }
 
 func monitorJob(printerName string, jobID uint32, log LogFunc) {
-	time.Sleep(250 * time.Millisecond)
-	p, err := printer.Open(printerName)
+	p, err := openNativePrinter(printerName)
 	if err != nil {
 		logf(log, "[WARN] Job %d status unavailable: %v", jobID, err)
 		return
 	}
 	defer p.Close()
 
+	const monitorTimeout = 2 * time.Minute
+	deadline := time.NewTimer(monitorTimeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(500 * time.Millisecond)
+	defer poll.Stop()
 	lastStatus := ""
-	foundOnce := false
-	for attempt := 0; attempt < 20; attempt++ {
-		jobs, err := p.Jobs()
+	for {
+		job, err := p.jobInfo(jobID)
+		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) || errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			logf(log, "[SPOOL] Job %d is no longer in the Windows queue. Physical completion is unconfirmed", jobID)
+			return
+		}
 		if err != nil {
 			logf(log, "[WARN] Job %d status query failed: %v", jobID, err)
 			return
 		}
-		found := false
-		for _, job := range jobs {
-			if job.JobID != jobID {
-				continue
-			}
-			found, foundOnce = true, true
-			status := describeJobStatus(job.StatusCode)
-			if status != lastStatus {
-				logf(log, "[SPOOL] Job %d status: %s", jobID, status)
-				lastStatus = status
-			}
-			if isTerminalFailure(job.StatusCode) {
-				logf(log, "[ERROR] Job %d reported a Windows spooler failure: %s", jobID, status)
-				return
-			}
-			if job.StatusCode&(printer.JOB_STATUS_PRINTED|printer.JOB_STATUS_COMPLETE) != 0 {
-				logf(log, "[SPOOL] Job %d was delivered by Windows: %s", jobID, status)
-				return
-			}
+		status := describeJobStatus(job.StatusCode)
+		if job.TotalPages > 0 {
+			status = fmt.Sprintf("%s (%d/%d pages reported)", status, job.PagesPrinted, job.TotalPages)
 		}
-		if !found {
-			if foundOnce {
-				logf(log, "[SPOOL] Job %d left the Windows queue; physical completion is not confirmed", jobID)
-			} else {
-				logf(log, "[SPOOL] Job %d is no longer exposed by Windows; physical completion is not confirmed", jobID)
-			}
+		switch {
+		case windowsReportedPrint(job):
+			logf(log, "[SPOOL] Windows reported job %d printed: %s", jobID, status)
 			return
+		case job.StatusCode&printer.JOB_STATUS_DELETED != 0:
+			logf(log, "[SPOOL] Windows reported job %d deleted: %s", jobID, status)
+			return
+		case status != lastStatus:
+			logf(log, "[SPOOL] Job %d status: %s", jobID, status)
+			lastStatus = status
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-deadline.C:
+			logf(log, "[WARN] Job %d monitoring ended after %s. Last Windows status: %s. Physical completion is unconfirmed", jobID, monitorTimeout, lastStatus)
+			return
+		case <-poll.C:
+		}
 	}
-	logf(log, "[WARN] Job %d remained in the Windows queue with status: %s", jobID, lastStatus)
 }
 
 func describeJobStatus(code uint32) string {
@@ -290,11 +306,9 @@ func describeJobStatus(code uint32) string {
 	return strings.Join(result, ", ")
 }
 
-func isTerminalFailure(code uint32) bool {
-	const failureMask = printer.JOB_STATUS_ERROR | printer.JOB_STATUS_DELETED |
-		printer.JOB_STATUS_BLOCKED_DEVQ | printer.JOB_STATUS_OFFLINE |
-		printer.JOB_STATUS_PAPEROUT | printer.JOB_STATUS_USER_INTERVENTION
-	return code&failureMask != 0
+func windowsReportedPrint(job printer.JobInfo) bool {
+	return job.StatusCode&printer.JOB_STATUS_PRINTED != 0 ||
+		job.TotalPages > 0 && job.PagesPrinted >= job.TotalPages
 }
 
 func isUnsupportedVirtualPrinter(name string) bool {

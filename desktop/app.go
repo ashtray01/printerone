@@ -204,5 +204,5 @@ func (a *App) SendTestData(host string, port int) (int, error) {
 }
 
 func (a *App) Version() string {
-	return "1.1.2 (Go)"
+	return "1.2.0 (Go)"
 }

@@ -13,6 +13,10 @@ func DetectFormat(data []byte) string {
 	if len(data) == 0 {
 		return "empty"
 	}
+	payload, _, _ := pjlPrefix(data)
+	if bytes.HasPrefix(payload, []byte("JZJZ")) || bytes.HasPrefix(payload, []byte("ZJZJ")) {
+		return "ZjStream"
+	}
 	upper := bytes.ToUpper(data)
 	switch {
 	case bytes.HasPrefix(data, []byte("%PDF-")):

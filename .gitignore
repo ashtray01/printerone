@@ -27,6 +27,11 @@ Thumbs.db
 /legacy/xp/build/
 temp/
 
+# Local tests and printer diagnostics
+*_test.go
+/reports/
+/tools/
+
 # Frontend dependencies and generated output
 /desktop/frontend/node_modules/
 /desktop/frontend/dist/

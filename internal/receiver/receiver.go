@@ -2,20 +2,28 @@ package receiver
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/ashtray01/printerone/internal/config"
+	"github.com/ashtray01/printerone/internal/printdata"
 )
 
 type PrintFunc func([]byte) error
 type LogFunc func(string)
 
 var errJobTooLarge = errors.New("print job exceeds configured size limit")
+
+const (
+	tcpReceiveBuffer = 1 << 20
+	readChunkSize    = 256 << 10
+)
 
 type Server struct {
 	mu       sync.Mutex
@@ -54,7 +62,15 @@ func (s *Server) Start() error {
 		return err
 	}
 	address := s.config.ListenAddress
-	listener, err := net.Listen("tcp", net.JoinHostPort(address, fmt.Sprint(s.config.Port)))
+	listen := net.ListenConfig{Control: func(_, _ string, conn syscall.RawConn) error {
+		var optionErr error
+		err := conn.Control(func(fd uintptr) { optionErr = setReceiveBuffer(fd, tcpReceiveBuffer) })
+		if err := errors.Join(err, optionErr); err != nil {
+			s.writeLog(fmt.Sprintf("[WARN] Cannot set TCP receive buffer: %v", err))
+		}
+		return nil
+	}}
+	listener, err := listen.Listen(context.Background(), "tcp", net.JoinHostPort(address, fmt.Sprint(s.config.Port)))
 	if err != nil {
 		return err
 	}
@@ -125,22 +141,43 @@ func (s *Server) accept(listener net.Listener, stop <-chan struct{}) {
 }
 
 func (s *Server) handle(conn net.Conn, c config.Config) {
-	defer conn.Close()
 	remote := conn.RemoteAddr().String()
 	s.writeLog(fmt.Sprintf("[CONNECT] Client connected: %s", remote))
-	defer s.writeLog(fmt.Sprintf("[DISCONNECT] Client disconnected: %s", remote))
 	data, idleTimeout, err := readJob(conn, c.MaxJobBytes, time.Duration(c.ReadTimeoutSeconds)*time.Second)
-	if err != nil {
-		if errors.Is(err, errJobTooLarge) {
-			s.writeLog(fmt.Sprintf("[REJECT] Job from %s exceeds the %d byte limit", remote, c.MaxJobBytes))
-			return
-		}
+	_ = conn.Close()
+	defer s.writeLog(fmt.Sprintf("[DISCONNECT] Client disconnected: %s", remote))
+	reset := errors.Is(err, tcpResetError)
+	switch {
+	case errors.Is(err, errJobTooLarge):
+		s.writeLog(fmt.Sprintf("[REJECT] Job from %s exceeds the %d byte limit", remote, c.MaxJobBytes))
+		return
+	case err != nil && !reset:
 		s.writeLog(fmt.Sprintf("[ERROR] Read from %s failed after %d bytes. Job was not queued: %v", remote, len(data), err))
 		return
 	}
 	if len(data) == 0 {
+		if reset {
+			s.writeLog(fmt.Sprintf("[INFO] TCP reset from %s before job data", remote))
+			return
+		}
 		s.writeLog(fmt.Sprintf("[INFO] Connection test completed: %s", remote))
 		return
+	}
+	framing := printdata.InspectJob(data)
+	switch framing {
+	case printdata.PJLStatusQuery:
+		s.writeLog(fmt.Sprintf("[INFO] Ignored PJL status request from %s: %d bytes", remote, len(data)))
+		return
+	case printdata.IncompleteJob:
+		s.writeLog(fmt.Sprintf("[REJECT] Incomplete RAW job from %s: %d bytes without a valid end marker (TCP reset: %t)", remote, len(data), reset))
+		return
+	}
+	if reset {
+		if framing == printdata.CompleteJob {
+			s.writeLog(fmt.Sprintf("[INFO] TCP reset from %s after %d bytes. The framed job is complete", remote, len(data)))
+		} else {
+			s.writeLog(fmt.Sprintf("[WARN] TCP reset from %s after %d bytes. Submitting unframed data whose completeness is unverified", remote, len(data)))
+		}
 	}
 	if idleTimeout {
 		s.writeLog(fmt.Sprintf("[INFO] Idle read timeout from %s after %d bytes; processing buffered job", remote, len(data)))
@@ -171,10 +208,10 @@ func (s *Server) handle(conn net.Conn, c config.Config) {
 // readJob treats an idle timeout after at least one byte as an end-of-job
 // marker. The deadline is refreshed after every successful read, so active
 // large transfers are not truncated by an absolute connection timeout.
-// For interrupted reads, buffered bytes are returned for diagnostics only.
+// For interrupted reads, return the buffered bytes together with the error.
 func readJob(conn net.Conn, maxBytes int64, idleTimeout time.Duration) ([]byte, bool, error) {
 	var data bytes.Buffer
-	chunk := make([]byte, 32*1024)
+	chunk := make([]byte, min(maxBytes+1, readChunkSize))
 	for {
 		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
 			return data.Bytes(), false, err
