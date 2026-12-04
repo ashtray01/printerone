@@ -25,6 +25,7 @@ Thumbs.db
 /legacy/xp/.tmp/
 /legacy/xp/.toolchains/
 /legacy/xp/build/
+temp/
 
 # Frontend dependencies and generated output
 /desktop/frontend/node_modules/
