@@ -135,7 +135,7 @@ func (s *Server) handle(conn net.Conn, c config.Config) {
 			s.writeLog(fmt.Sprintf("[REJECT] Job from %s exceeds the %d byte limit", remote, c.MaxJobBytes))
 			return
 		}
-		s.writeLog(fmt.Sprintf("[ERROR] Read from %s: %v", remote, err))
+		s.writeLog(fmt.Sprintf("[ERROR] Read from %s failed after %d bytes. Job was not queued: %v", remote, len(data), err))
 		return
 	}
 	if len(data) == 0 {
@@ -171,12 +171,13 @@ func (s *Server) handle(conn net.Conn, c config.Config) {
 // readJob treats an idle timeout after at least one byte as an end-of-job
 // marker. The deadline is refreshed after every successful read, so active
 // large transfers are not truncated by an absolute connection timeout.
+// For interrupted reads, buffered bytes are returned for diagnostics only.
 func readJob(conn net.Conn, maxBytes int64, idleTimeout time.Duration) ([]byte, bool, error) {
 	var data bytes.Buffer
 	chunk := make([]byte, 32*1024)
 	for {
 		if err := conn.SetReadDeadline(time.Now().Add(idleTimeout)); err != nil {
-			return nil, false, err
+			return data.Bytes(), false, err
 		}
 		n, err := conn.Read(chunk)
 		if n > 0 {
@@ -194,6 +195,6 @@ func readJob(conn net.Conn, maxBytes int64, idleTimeout time.Duration) ([]byte, 
 		if netErr, ok := err.(net.Error); ok && netErr.Timeout() && data.Len() > 0 {
 			return data.Bytes(), true, nil
 		}
-		return nil, false, err
+		return data.Bytes(), false, err
 	}
 }

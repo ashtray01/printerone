@@ -3,9 +3,11 @@ package receiver
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/ashtray01/printerone/internal/config"
@@ -103,4 +105,35 @@ func TestReadJobRejectsOversizedJob(t *testing.T) {
 	if !errors.Is(err, errJobTooLarge) {
 		t.Fatalf("err=%v", err)
 	}
+}
+
+func TestServerReportsInterruptedReadWithoutQueuingJob(t *testing.T) {
+	for _, payload := range []string{"", "partial job"} {
+		t.Run(fmt.Sprintf("%d bytes", len(payload)), func(t *testing.T) {
+			serverConn, clientConn := net.Pipe()
+			defer clientConn.Close()
+			reset := iotest.ErrReader(errors.New("connection reset by peer"))
+			conn := readOverrideConn{serverConn, io.MultiReader(strings.NewReader(payload), reset)}
+			var logs []string
+			server := New(config.Default(), func([]byte) error {
+				t.Fatal("interrupted job reached the print callback")
+				return nil
+			}, func(line string) { logs = append(logs, line) })
+			server.handle(conn, config.Default())
+
+			want := fmt.Sprintf("failed after %d bytes. Job was not queued: connection reset by peer", len(payload))
+			if !strings.Contains(strings.Join(logs, "\n"), want) {
+				t.Fatalf("expected %q in logs: %v", want, logs)
+			}
+		})
+	}
+}
+
+type readOverrideConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c readOverrideConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
