@@ -1,5 +1,5 @@
 import './style.css';
-import { ClearLogs, CloseFirewallPort, FirewallStatus, GetState, ListPrinters, OpenFirewallPort, SaveSettings, SendTestData, StartServer, StopServer, TestConnection, Version } from '../wailsjs/go/main/App';
+import { CheckForUpdates, InstallUpdate, ClearLogs, CloseFirewallPort, FirewallStatus, GetState, ListPrinters, OpenFirewallPort, SaveSettings, SendTestData, StartServer, StopServer, TestConnection, Version } from '../wailsjs/go/main/App';
 import { BrowserOpenURL } from '../wailsjs/runtime/runtime';
 
 const languages={ru:'Русский',en:'English',de:'Deutsch',zh_CN:'简体中文',es:'Español'};
@@ -33,7 +33,7 @@ const esc=(v='')=>String(v).replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'
 const icon=n=>({server:'<svg viewBox="0 0 24 24"><path d="M5 5h14v5H5zM5 14h14v5H5zM8 7.5h.01M8 16.5h.01"/></svg>',settings:'<svg viewBox="0 0 24 24"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z"/><path d="M19 13.5v-3l-2-.7-.6-1.4.9-1.9-2.1-2.1-1.9.9-1.4-.6-.7-2h-3l-.7 2-1.4.6-1.9-.9-2.1 2.1.9 1.9-.6 1.4-2 .7v3l2 .7.6 1.4-.9 1.9 2.1 2.1 1.9-.9 1.4.6.7 2h3l.7-2 1.4-.6 1.9.9 2.1-2.1-.9-1.9.6-1.4z"/></svg>',printer:'<svg viewBox="0 0 24 24"><path d="M7 9V4h10v5M7 17H4v-7h16v7h-3M7 14h10v6H7z"/></svg>',refresh:'<svg viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M18 11a7 7 0 0 0-12-3L4 12m2 1a7 7 0 0 0 12 3l2-4"/></svg>'}[n]||'');
 const testIcon='<svg viewBox="0 0 24 24"><path d="m4 12 16-8-6 16-2-7z"/><path d="m12 13 8-9"/></svg>';
 
-function shell(content){return `<aside class="sidebar"><div class="brand">${icon('printer')}<span>PrinterOne</span></div><nav><button class="nav-item ${page==='server'?'active':''}" data-page="server">${icon('server')}<span>${tr('server')}</span></button><button class="nav-item ${page==='test'?'active':''}" data-page="test">${testIcon}<span>${tr('test')}</span></button><button class="nav-item ${page==='settings'?'active':''}" data-page="settings">${icon('settings')}<span>${tr('settings')}</span></button></nav><div class="sidebar-foot">v1.0</div></aside><main class="page-${page}">${content}</main>`}
+function shell(content){return `<aside class="sidebar"><div class="brand">${icon('printer')}<span>PrinterOne</span></div><nav><button class="nav-item ${page==='server'?'active':''}" data-page="server">${icon('server')}<span>${tr('server')}</span></button><button class="nav-item ${page==='test'?'active':''}" data-page="test">${testIcon}<span>${tr('test')}</span></button><button class="nav-item ${page==='settings'?'active':''}" data-page="settings">${icon('settings')}<span>${tr('settings')}</span></button></nav><div class="sidebar-foot">v${esc(appVersion.split(" ")[0])}</div></aside><main class="page-${page}">${content}</main>`}
 const header=(title,lead)=>`<header class="page-header"><div><h1>${title}</h1><p>${lead}</p></div></header>`;
 
 function serverPage(){const c=state.config;const options=printers.length?`<option value="">${tr('selectPrinter')}</option>${printers.map(p=>`<option value="${esc(p)}" ${p===c.printer_name?'selected':''}>${esc(p)}</option>`).join('')}`:`<option value="">${tr('noPrinters')}</option>`;return shell(`${header(tr('server'),tr('serverLead'))}<section class="server-grid">
@@ -46,11 +46,66 @@ function settingsPage(){const c=state.config,mb=Math.max(1,Math.round(c.max_job_
 <article class="card"><h2>${tr('application')}</h2><div class="setting-row"><div><strong>${tr('language')}</strong><small>${tr('languageHint')}</small></div><select id="language">${Object.entries(languages).map(([code,name])=>`<option value="${code}" ${code===c.language?'selected':''}>${name}</option>`).join('')}</select></div><div class="setting-row"><div><strong>${tr('minimize')}</strong><small>${tr('minimizeHint')}</small></div><label class="switch"><input id="minimize" type="checkbox" ${c.minimize_to_tray?'checked':''}><span></span></label></div><div class="setting-row"><div><strong>${tr('systemStartup')}</strong><small>${tr('systemStartupHint')}</small></div><label class="switch"><input id="system-startup" type="checkbox" ${c.start_with_windows?'checked':''}><span></span></label></div></article>
 <article class="card"><h2>${tr('network')}</h2><div class="limits-row"><label><span>${tr('jobSize')}</span><input id="max-mb" type="number" min="1" max="1024" value="${mb}"></label><label><span>${tr('connections')}</span><input id="connections" type="number" min="1" max="1000" value="${c.max_connections}"></label><label><span>${tr('queue')}</span><input id="queue" type="number" min="1" max="10000" value="${c.max_queued_jobs}"></label><label><span>${tr('timeout')}</span><input id="timeout" type="number" min="1" max="3600" value="${c.read_timeout_seconds}"></label></div><button id="save-settings" class="primary compact-save">▣ &nbsp;${tr('apply')}</button></article>
 <article class="card firewall-card"><div><h2>${tr('firewall')}</h2><p>${tr('firewallHint')}</p></div><div class="firewall-actions"><span class="firewall-state ${firewallKnown&&firewallOpen?'open':''}">● ${firewallKnown?(firewallOpen?tr('firewallOpen'):tr('firewallClosed')):tr('firewallUnknown')} · TCP ${c.port}</span><button id="firewall-check" class="secondary">${tr('checkFirewall')}</button>${firewallKnown?`<button id="firewall-action" class="${firewallOpen?'secondary':'primary'}">${firewallOpen?tr('closePort'):tr('openPort')} ${c.port}</button>`:''}</div></article>
-<article class="card about-card"><h2>${tr('about')}</h2><div class="about-grid"><div><strong>PrinterOne — Network Print Server</strong><p>${tr('version')}: ${esc(appVersion)}</p></div><div><span>${tr('originalAuthor')}</span><strong>Tieu M · xtieume@gmail.com</strong><a href="https://github.com/xtieume/PrinterOne">github.com/xtieume/PrinterOne</a></div><div><span>${tr('goContributor')}</span><strong>ashsoft ltd. · ashtray@me.com</strong><a href="https://github.com/ashtray01">github.com/ashtray01</a></div></div></article></section>`)}
+<article class="card about-card"><div class="about-heading"><h2>${tr('about')}</h2><div class="update-actions" aria-live="polite"></div></div><div class="about-grid"><div><span>${tr('version')} ${esc(appVersion)}</span><strong>PrinterOne — Network Print Server</strong><a href="https://github.com/ashtray01/printerone">github.com/ashtray01/printerone</a></div><div><span>${tr('originalAuthor')}</span><strong>Tieu M · xtieume@gmail.com</strong><a href="https://github.com/xtieume/PrinterOne">github.com/xtieume/PrinterOne</a></div><div><span>${tr('goContributor')}</span><strong>ashsoft ltd. · ashtray@me.com</strong><a href="https://github.com/ashtray01">github.com/ashtray01</a></div></div></article></section>`)}
 
 function testPage(){const c=state.config;return shell(`${header(tr('test'),tr('testLead'))}<section class="test-layout"><article class="card test-connection"><h2>${tr('connection')}</h2><div class="test-fields"><label><span>${tr('host')}</span><input id="test-host" value="localhost"></label><label><span>${tr('port')}</span><input id="test-port" type="number" min="1" max="65535" value="${c.port}"></label><button id="test-connection" class="primary">⌁ &nbsp;${tr('testConnection')}</button></div></article><article class="card test-actions"><h2>${tr('controls')}</h2><button id="send-test" class="secondary">▷ &nbsp;${tr('sendTest')}</button></article><article class="card test-log-card"><div class="card-title"><h2>${tr('testLog')}</h2><button id="clear-test-log" class="small-button">⌫ ${tr('clear')}</button></div><div class="console">${(testLogs.length?testLogs:[`[INFO] ${tr('readyLog')}`]).map(esc).join('<br>')}</div></article></section>`)}
 
-function render(){document.documentElement.lang=state.config.language==='zh_CN'?'zh-CN':state.config.language;document.querySelector('#app').innerHTML=page==='server'?serverPage():page==='test'?testPage():settingsPage();document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});document.querySelectorAll('a[href^="https://"]').forEach(a=>a.onclick=e=>{e.preventDefault();BrowserOpenURL(a.href)});page==='server'?bindServer():page==='test'?bindTest():bindSettings();if(page==='server')requestAnimationFrame(scrollServerLog)}
+const updateLabels = {
+ ru:['Проверить обновления','Проверка…','Установлена последняя версия','Обновить','Установка…','Установлено. Перезапустите программу','Не удалось проверить обновления','Ошибка установки. См. журнал','Установить обновление? Оно вступит в силу после перезапуска.'],
+ en:['Check for updates','Checking…','Up to date','Update','Installing…','Installed. Restart the app','Check failed','Install failed. See log','Install the update? It takes effect on restart.'],
+ de:['Nach Updates suchen','Suche…','Aktuell','Aktualisieren','Installation…','Installiert. Bitte neu starten','Prüfung fehlgeschlagen','Installation fehlgeschlagen. Siehe Protokoll','Update installieren? Es wird nach dem Neustart aktiv.'],
+ es:['Buscar actualizaciones','Buscando…','Versión actualizada','Actualizar','Instalando…','Instalada. Reinicia la aplicación','Error al buscar','Error de instalación. Ver registro','¿Instalar la actualización? Se aplicará al reiniciar.'],
+ zh_CN:['检查更新','正在检查…','已是最新版本','更新','正在安装…','已安装，请重启应用','检查失败','安装失败，请查看日志','安装更新？重启后生效。']
+};
+let updateStatus='idle', updateTag='';
+const updateText=()=>updateLabels[state.config.language]||updateLabels.en;
+
+function showUpdate() {
+ const about=page==='settings';
+ const target=document.querySelector(about?'.update-actions':'.page-header');
+ if (!target) return;
+ target.querySelector('.update-panel')?.remove();
+ if (!about && !updateTag) return;
+ const [check,checking,current,install,installing,done,failed,error]=updateText();
+ const panel=document.createElement('div');
+ panel.className='update-panel';
+ const status=document.createElement('span');
+ status.textContent=({current,done,failed,error})[updateStatus]||'';
+ panel.append(status);
+ if (updateStatus!=='done') {
+   const button=document.createElement('button');
+   button.type='button';
+   button.className=updateTag?'primary':'secondary';
+   button.disabled=['checking','installing'].includes(updateStatus);
+   button.textContent=updateStatus==='checking'?checking:updateStatus==='installing'?installing:updateTag?install+' '+updateTag:check;
+   button.onclick=updateTag?installUpdate:checkUpdates;
+   panel.append(button);
+ }
+ target.append(panel);
+}
+
+async function checkUpdates(){
+ updateStatus='checking';
+ showUpdate();
+ try {
+   updateTag=await CheckForUpdates();
+   updateStatus=updateTag?'available':'current';
+ } catch {updateStatus='failed'}
+ showUpdate();
+}
+
+async function installUpdate(){
+ if (!window.confirm('PrinterOne '+updateTag+' — '+updateText()[8])) return;
+ updateStatus='installing';
+ showUpdate();
+ try {
+   await InstallUpdate(updateTag);
+   updateStatus='done';
+ } catch {updateStatus='error'}
+ showUpdate();
+}
+
+function render(){document.documentElement.lang=state.config.language==='zh_CN'?'zh-CN':state.config.language;document.querySelector('#app').innerHTML=page==='server'?serverPage():page==='test'?testPage():settingsPage();document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>{page=b.dataset.page;render()});document.querySelectorAll('a[href^="https://"]').forEach(a=>a.onclick=e=>{e.preventDefault();BrowserOpenURL(a.href)});page==='server'?bindServer():page==='test'?bindTest():bindSettings();showUpdate();if(page==='server')requestAnimationFrame(scrollServerLog)}
 function serverLogHTML(){const lines=[...(state.logs||[]),...logs];return (lines.length?lines:[`[INFO] ${tr('readyLog')}`,`[INFO] ${tr('limitsHint')}`]).slice(-500).map(esc).join('<br>')}
 function scrollServerLog(){const element=document.querySelector('.log-card .console');if(element)element.scrollTop=element.scrollHeight}
 function pushLog(message){if(logs[logs.length-1]!==message)logs.push(message);if(logs.length>100)logs.splice(0,logs.length-100)}
@@ -63,5 +118,5 @@ function bindTest(){const values=()=>[document.querySelector('#test-host').value
 async function refreshFirewallStatus(){firewallPort=state.config.port;const button=document.querySelector('#firewall-check');if(button){button.disabled=true;button.textContent=tr('checking')}try{firewallOpen=await FirewallStatus(firewallPort);firewallKnown=true}catch(e){firewallKnown=false;pushLog(`[ERROR] ${String(e)}`)}if(page==='settings')render()}
 async function changeFirewall(){const port=state.config.port,button=document.querySelector('#firewall-action');button.disabled=true;button.textContent=tr('checking');try{if(firewallOpen)await CloseFirewallPort(port);else await OpenFirewallPort(port);firewallOpen=await FirewallStatus(port);firewallKnown=true}catch(e){pushLog(`[ERROR] ${String(e)}`)}render()}
 async function loadPrinters(){document.querySelector('#refresh-printers')?.classList.add('spinning');try{printers=await ListPrinters()||[]}catch(e){pushLog(`[ERROR] ${String(e)}`)}render()}
-async function init(){try{[state,appVersion]=await Promise.all([GetState(),Version()]);await loadPrinters()}catch(e){document.querySelector('#app').innerHTML=`<div class="fatal">PrinterOne<small>${esc(e)}</small></div>`}}init();
+async function init(){try{[state,appVersion]=await Promise.all([GetState(),Version()]);void checkUpdates();await loadPrinters()}catch(e){document.querySelector('#app').innerHTML=`<div class="fatal">PrinterOne<small>${esc(e)}</small></div>`}}init();
 setInterval(async()=>{if(!state||page!=='server')return;try{state=await GetState();const consoleElement=document.querySelector('.log-card .console');if(consoleElement){consoleElement.innerHTML=serverLogHTML();scrollServerLog()}}catch{}},1000);

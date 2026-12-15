@@ -16,16 +16,19 @@ import (
 
 // App struct
 type App struct {
-	configMu sync.RWMutex
-	saveMu   sync.Mutex
-	ctx      context.Context
-	config   config.Config
-	server   *receiver.Server
-	localIP  string
-	logsMu   sync.Mutex
-	logs     []string
-	lastLog  string
-	fileLog  *sessionLog
+	updateMu  sync.Mutex
+	pending   update.Candidate
+	installed bool
+	configMu  sync.RWMutex
+	saveMu    sync.Mutex
+	ctx       context.Context
+	config    config.Config
+	server    *receiver.Server
+	localIP   string
+	logsMu    sync.Mutex
+	logs      []string
+	lastLog   string
+	fileLog   *sessionLog
 }
 
 // NewApp creates a new App application struct
@@ -37,12 +40,7 @@ func NewApp() *App {
 // so we can call the runtime methods
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	if fileLog, err := openSessionLog(); err == nil {
-		a.fileLog = fileLog
-		a.addLog("[INFO] Log file: " + fileLog.path)
-	} else {
-		a.addLog("[WARN] Persistent log unavailable: " + err.Error())
-	}
+	a.addLog("[INFO] Wails startup")
 	loaded, loadErr := config.Load()
 	if loadErr == nil {
 		a.config = loaded
@@ -243,4 +241,35 @@ func (a *App) SendTestData(host string, port int) (int, error) {
 
 func (a *App) Version() string {
 	return update.Version + " (Go)"
+}
+
+// CheckForUpdates exposes only the version to the UI.
+func (a *App) CheckForUpdates() (string, error) {
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if a.installed {
+		return "", nil
+	}
+	candidate, err := update.Check("PrinterOne.exe")
+	a.pending = candidate
+	if err != nil {
+		a.addLog("[WARN] Update check: " + err.Error())
+		return "", err
+	}
+	return candidate.Tag(), nil
+}
+
+func (a *App) InstallUpdate(tag string) error {
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+	if a.installed || tag == "" || tag != a.pending.Tag() {
+		return fmt.Errorf("check for updates again")
+	}
+	if err := a.pending.Install(); err != nil {
+		a.addLog("[WARN] Update: " + err.Error())
+		return err
+	}
+	a.installed = true
+	a.addLog("[INFO] Installed " + tag)
+	return nil
 }

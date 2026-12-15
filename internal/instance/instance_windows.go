@@ -17,7 +17,11 @@ type Guard struct{ handle windows.Handle }
 // Acquire returns ErrAlreadyRunning when another PrinterOne process owns the
 // mutex. It never terminates or otherwise interacts with that process.
 func Acquire() (*Guard, error) {
-	name, err := windows.UTF16PtrFromString(mutexName)
+	return acquireNamed(mutexName)
+}
+
+func acquireNamed(mutex string) (*Guard, error) {
+	name, err := windows.UTF16PtrFromString(mutex)
 	if err != nil {
 		return nil, fmt.Errorf("encode mutex name: %w", err)
 	}

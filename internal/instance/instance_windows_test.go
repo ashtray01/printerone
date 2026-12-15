@@ -4,17 +4,20 @@ package instance
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 )
 
 func TestAcquireRejectsSecondInstance(t *testing.T) {
-	first, err := Acquire()
+	name := fmt.Sprintf("%s.test.%d", mutexName, os.Getpid())
+	first, err := acquireNamed(name)
 	if err != nil {
 		t.Fatalf("acquire first instance: %v", err)
 	}
 	defer first.Close()
 
-	second, err := Acquire()
+	second, err := acquireNamed(name)
 	if second != nil {
 		second.Close()
 	}

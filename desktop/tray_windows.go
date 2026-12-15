@@ -4,12 +4,16 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	goruntime "runtime"
 	"sync/atomic"
 
 	"fyne.io/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
+
+//go:embed build/windows/icon.ico
+var appIcon []byte
 
 var trayExitRequested atomic.Bool
 
@@ -53,6 +57,6 @@ func (a *App) shutdown(_ context.Context) {
 	if a.server != nil {
 		a.server.Stop()
 	}
-	a.closeSessionLog()
+	a.addLog("[INFO] Shutdown")
 	systray.Quit()
 }
