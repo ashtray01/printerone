@@ -7,7 +7,7 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   windows:
@@ -64,20 +64,32 @@ jobs:
             desktop/build/bin/PrinterOne.exe.sha256
           if-no-files-found: error
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+  xp:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/legacy-xp.yml
+
+  release:
+    needs: [windows, xp]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: PrinterOne-windows-*
+          merge-multiple: true
+      - name: Verify and publish both editions
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create "${{ github.ref_name }}" --repo "${{ github.repository }}" --title "PrinterOne ${{ github.ref_name }}" --generate-notes --verify-tag
-            if ($LASTEXITCODE -ne 0) {
-              gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}"
+          $files = @()
+          foreach ($exe in @("PrinterOne.exe", "PrinterOne-XP-SP3-x86.exe")) {
+            $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ((Get-Content "$exe.sha256" -Raw).Trim() -ne "$hash  $exe") {
+              throw "Invalid checksum for $exe"
             }
+            $files += @($exe, "$exe.sha256")
           }
-          gh release upload "${{ github.ref_name }}" `
-            "desktop/build/bin/PrinterOne.exe#PrinterOne.exe" `
-            "desktop/build/bin/PrinterOne.exe.sha256#PrinterOne.exe.sha256" `
-            --repo "${{ github.repository }}" --clobber
+          gh release create "$env:GITHUB_REF_NAME" @files --repo "$env:GITHUB_REPOSITORY" --title "PrinterOne $env:GITHUB_REF_NAME" --generate-notes --verify-tag

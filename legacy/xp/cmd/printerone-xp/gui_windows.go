@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/ashtray01/printerone/internal/update"
 	"github.com/ashtray01/printerone/legacy/xp/config"
 	"github.com/ashtray01/printerone/legacy/xp/spooler"
 )
@@ -177,6 +178,7 @@ func (a *application) runWindow() error {
 		}()
 	}
 	a.updateStatus()
+	update.Start("PrinterOne-XP-SP3-x86.exe", a.addLog)
 	var msg message
 	for {
 		result, _, err := procGetMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)

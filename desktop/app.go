@@ -11,18 +11,21 @@ import (
 	"github.com/ashtray01/printerone/internal/config"
 	"github.com/ashtray01/printerone/internal/printerwin"
 	"github.com/ashtray01/printerone/internal/receiver"
+	"github.com/ashtray01/printerone/internal/update"
 )
 
 // App struct
 type App struct {
-	ctx     context.Context
-	config  config.Config
-	server  *receiver.Server
-	localIP string
-	logsMu  sync.Mutex
-	logs    []string
-	lastLog string
-	fileLog *sessionLog
+	configMu sync.RWMutex
+	saveMu   sync.Mutex
+	ctx      context.Context
+	config   config.Config
+	server   *receiver.Server
+	localIP  string
+	logsMu   sync.Mutex
+	logs     []string
+	lastLog  string
+	fileLog  *sessionLog
 }
 
 // NewApp creates a new App application struct
@@ -40,8 +43,11 @@ func (a *App) startup(ctx context.Context) {
 	} else {
 		a.addLog("[WARN] Persistent log unavailable: " + err.Error())
 	}
-	if loaded, err := config.Load(); err == nil {
+	loaded, loadErr := config.Load()
+	if loadErr == nil {
 		a.config = loaded
+	} else {
+		a.addLog("[WARN] Configuration preserved: " + loadErr.Error())
 	}
 	if enabled, err := systemStartupEnabled(); err == nil {
 		a.config.StartWithWindows = enabled
@@ -50,10 +56,14 @@ func (a *App) startup(ctx context.Context) {
 	if a.config.ListenAddress == "127.0.0.1" || a.config.ListenAddress == "" {
 		a.config.ListenAddress = "0.0.0.0"
 	}
-	_ = config.Save(a.config)
+	if loadErr == nil {
+		if err := config.Save(a.config); err != nil {
+			a.addLog("[WARN] " + err.Error())
+		}
+	}
 	a.localIP = preferredLocalIP()
 	a.server = receiver.New(a.config, func(data []byte) error {
-		return printerwin.PrintRaw(a.config.PrinterName, data, printerwin.LogFunc(a.addLog))
+		return printerwin.PrintRaw(a.currentConfig().PrinterName, data, printerwin.LogFunc(a.addLog))
 	}, a.addLog)
 	a.addLog("[INFO] PrinterOne is ready")
 	a.startTray()
@@ -69,11 +79,17 @@ type AppState struct {
 	Logs    []string      `json:"logs"`
 }
 
+func (a *App) currentConfig() config.Config {
+	a.configMu.RLock()
+	defer a.configMu.RUnlock()
+	return a.config
+}
+
 func (a *App) GetState() AppState {
 	a.logsMu.Lock()
 	logs := append([]string(nil), a.logs...)
 	a.logsMu.Unlock()
-	return AppState{Config: a.config, Running: a.server != nil && a.server.Running(), LocalIP: a.localIP, Logs: logs}
+	return AppState{Config: a.currentConfig(), Running: a.server != nil && a.server.Running(), LocalIP: a.localIP, Logs: logs}
 }
 
 func (a *App) addLog(message string) {
@@ -126,19 +142,33 @@ func preferredLocalIP() string {
 // SaveSettings persists the new limits immediately. The receiver will consume
 // this same update through its Apply method without restarting the process.
 func (a *App) SaveSettings(next config.Config) (AppState, error) {
+	a.saveMu.Lock()
+	defer a.saveMu.Unlock()
 	next.LANEnabled = true
 	if next.ListenAddress == "127.0.0.1" || next.ListenAddress == "" {
 		next.ListenAddress = "0.0.0.0"
 	}
-	if next.StartWithWindows != a.config.StartWithWindows {
+	if err := next.Validate(); err != nil {
+		return AppState{}, err
+	}
+	previous := a.currentConfig()
+	startupChanged := next.StartWithWindows != previous.StartWithWindows
+	if startupChanged {
 		if err := configureSystemStartup(next.StartWithWindows); err != nil {
 			return AppState{}, err
 		}
 	}
 	if err := config.Save(next); err != nil {
+		if startupChanged {
+			if rollback := configureSystemStartup(previous.StartWithWindows); rollback != nil {
+				return AppState{}, fmt.Errorf("%w (startup rollback: %v)", err, rollback)
+			}
+		}
 		return AppState{}, err
 	}
+	a.configMu.Lock()
 	a.config = next
+	a.configMu.Unlock()
 	if a.server != nil {
 		if err := a.server.Apply(next); err != nil {
 			return AppState{}, err
@@ -150,7 +180,7 @@ func (a *App) SaveSettings(next config.Config) (AppState, error) {
 func (a *App) ListPrinters() ([]string, error) { return printerwin.List() }
 
 func (a *App) StartServer() (AppState, error) {
-	if a.config.PrinterName == "" {
+	if a.currentConfig().PrinterName == "" {
 		return AppState{}, fmt.Errorf("select a printer first")
 	}
 	if err := a.server.Start(); err != nil {
@@ -204,5 +234,5 @@ func (a *App) SendTestData(host string, port int) (int, error) {
 }
 
 func (a *App) Version() string {
-	return "1.2.0 (Go)"
+	return update.Version + " (Go)"
 }

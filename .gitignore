@@ -28,7 +28,6 @@ Thumbs.db
 temp/
 
 # Local tests and printer diagnostics
-*_test.go
 /reports/
 /tools/
 

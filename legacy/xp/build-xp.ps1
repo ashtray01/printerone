@@ -26,6 +26,10 @@ foreach ($directory in @("cmd", "config", "platform", "printdata", "receiver", "
     Copy-Item -LiteralPath (Join-Path $xpRoot $directory) -Destination $sourceRoot -Recurse
 }
 
+$shared = Join-Path $gopathRoot "src\github.com\ashtray01\printerone\internal"
+New-Item -ItemType Directory -Force $shared | Out-Null
+Copy-Item -LiteralPath (Join-Path $xpRoot "..\..\internal\update") -Destination $shared -Recurse
+
 $env:GOROOT = $GoRoot
 $env:GOPATH = $gopathRoot
 $env:GOOS = "windows"
@@ -35,7 +39,7 @@ $env:GOCACHE = "off"
 
 Push-Location $sourceRoot
 try {
-    & $goExe test ./...
+    & $goExe test ./... github.com/ashtray01/printerone/internal/update
     if ($LASTEXITCODE -ne 0) { throw "Go 1.10.8 tests failed with exit code $LASTEXITCODE" }
     & $goExe build -ldflags "-s -w -H=windowsgui" -o (Join-Path $buildDir "PrinterOne-XP-SP3-x86.exe") ./cmd/printerone-xp
     if ($LASTEXITCODE -ne 0) { throw "Go 1.10.8 build failed with exit code $LASTEXITCODE" }

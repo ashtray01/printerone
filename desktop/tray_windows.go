@@ -42,7 +42,7 @@ func (a *App) startTray() {
 }
 
 func (a *App) beforeClose(ctx context.Context) bool {
-	if a.config.MinimizeToTray && !trayExitRequested.Load() {
+	if a.currentConfig().MinimizeToTray && !trayExitRequested.Load() {
 		runtime.WindowHide(ctx)
 		return true
 	}

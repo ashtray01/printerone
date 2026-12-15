@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ashtray01/printerone/internal/update"
 	"github.com/ashtray01/printerone/legacy/xp/config"
 	"github.com/ashtray01/printerone/legacy/xp/platform"
 	"github.com/ashtray01/printerone/legacy/xp/receiver"
@@ -43,6 +44,7 @@ func main() {
 		return
 	}
 	defer instance.Close()
+	defer update.Finish()
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -60,8 +62,8 @@ func main() {
 	}
 	cfg.Language = normalizeLanguage(cfg.Language)
 	app = &application{cfg: cfg, instance: instance, language: cfg.Language}
-	if saveErr := config.Save(cfg); saveErr != nil && err == nil {
-		err = saveErr
+	if err == nil {
+		err = config.Save(cfg)
 	}
 	if log, logErr := sessionlog.Open(); logErr == nil {
 		app.fileLog = log
@@ -69,7 +71,7 @@ func main() {
 		app.addLog("[INFO] Log file: " + log.Path)
 	}
 	if err != nil {
-		app.addLog("[WARN] Configuration reset to defaults: " + err.Error())
+		app.addLog("[WARN] Configuration error: " + err.Error())
 	}
 	app.server = receiver.New(cfg, app.printJob, app.addLog)
 	if clearErr := app.clearStaleJobs(); clearErr != nil {
