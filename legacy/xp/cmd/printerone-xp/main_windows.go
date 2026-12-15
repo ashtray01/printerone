@@ -128,20 +128,36 @@ func (a *application) saveFromWindow() error {
 	// Language has its own small Apply button. General settings must never
 	// silently commit a value that is merely highlighted in the language list.
 	next.Language = old.Language
-	if next.StartWithWindows != old.StartWithWindows {
+	startupChanged := next.StartWithWindows != old.StartWithWindows
+	if a.server != nil {
+		if err := a.server.Apply(next); err != nil {
+			return err
+		}
+	}
+	rollback := func(err error) error {
+		if a.server != nil {
+			if restore := a.server.Apply(old); restore != nil {
+				return fmt.Errorf("%v (restore settings: %v)", err, restore)
+			}
+		}
+		return err
+	}
+	if startupChanged {
 		if err := platform.ConfigureStartup(next.StartWithWindows); err != nil {
-			return fmt.Errorf("configure startup: %v", err)
+			return rollback(err)
 		}
 	}
 	if err := config.Save(next); err != nil {
-		return err
+		if startupChanged {
+			if restore := platform.ConfigureStartup(old.StartWithWindows); restore != nil {
+				err = fmt.Errorf("%v (restore startup: %v)", err, restore)
+			}
+		}
+		return rollback(err)
 	}
 	a.cfgMu.Lock()
 	a.cfg = next
 	a.cfgMu.Unlock()
-	if err := a.server.Apply(next); err != nil {
-		return err
-	}
 	a.addLog("[OK] Settings saved")
 	a.updateStatus()
 	return nil

@@ -89,13 +89,22 @@ func (s *Server) Apply(c config.Config) error {
 		return err
 	}
 	s.mu.Lock()
+	previous := s.config
 	running := s.listener != nil
 	restart := s.config.Port != c.Port || s.config.ListenAddress != c.ListenAddress
 	s.config = c
 	s.mu.Unlock()
 	if running && restart {
 		s.Stop()
-		return s.Start()
+		if err := s.Start(); err != nil {
+			s.mu.Lock()
+			s.config = previous
+			s.mu.Unlock()
+			if restore := s.Start(); restore != nil {
+				return fmt.Errorf("%v (restore listener: %v)", err, restore)
+			}
+			return err
+		}
 	}
 	return nil
 }

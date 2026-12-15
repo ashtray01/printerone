@@ -174,3 +174,29 @@ type readOverrideConn struct {
 func (c readOverrideConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
+
+func TestBusyPortRestoresListener(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	cfg := config.Default()
+	cfg.ListenAddress = "127.0.0.1"
+	cfg.Port = freeTCPPort(t)
+	s := New(cfg, nil, nil)
+	if err = s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	next := cfg
+	next.Port = busy.Addr().(*net.TCPAddr).Port
+	if s.Apply(next) == nil {
+		t.Fatal("busy port accepted")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil || s.config.Port != cfg.Port || s.listener.Addr().(*net.TCPAddr).Port != cfg.Port {
+		t.Fatal("previous listener lost")
+	}
+}

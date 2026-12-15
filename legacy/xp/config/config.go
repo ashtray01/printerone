@@ -123,7 +123,6 @@ func Save(c Config) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("close config: %v", err)
 	}
-	_ = os.Remove(path)
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("replace config: %v", err)
 	}

@@ -18,6 +18,9 @@ func TestSaveAndLoad(t *testing.T) {
 	os.Setenv("APPDATA", dir)
 	c := Default()
 	c.PrinterName = "Generic / Text Only"
+	if err := Save(c); err != nil {
+		t.Fatal(err)
+	}
 	c.Port = 19100
 	if err := Save(c); err != nil {
 		t.Fatal(err)

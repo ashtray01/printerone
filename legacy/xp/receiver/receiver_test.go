@@ -115,3 +115,29 @@ func itoa(value int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestBusyPortRestoresListener(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	cfg := config.Default()
+	cfg.ListenAddress = "127.0.0.1"
+	cfg.Port = freePort(t)
+	s := New(cfg, nil, nil)
+	if err = s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop()
+	next := cfg
+	next.Port = busy.Addr().(*net.TCPAddr).Port
+	if s.Apply(next) == nil {
+		t.Fatal("busy port accepted")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.listener == nil || s.config.Port != cfg.Port || s.listener.Addr().(*net.TCPAddr).Port != cfg.Port {
+		t.Fatal("previous listener lost")
+	}
+}

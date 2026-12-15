@@ -153,27 +153,35 @@ func (a *App) SaveSettings(next config.Config) (AppState, error) {
 	}
 	previous := a.currentConfig()
 	startupChanged := next.StartWithWindows != previous.StartWithWindows
-	if startupChanged {
-		if err := configureSystemStartup(next.StartWithWindows); err != nil {
-			return AppState{}, err
-		}
-	}
-	if err := config.Save(next); err != nil {
-		if startupChanged {
-			if rollback := configureSystemStartup(previous.StartWithWindows); rollback != nil {
-				return AppState{}, fmt.Errorf("%w (startup rollback: %v)", err, rollback)
-			}
-		}
-		return AppState{}, err
-	}
-	a.configMu.Lock()
-	a.config = next
-	a.configMu.Unlock()
 	if a.server != nil {
 		if err := a.server.Apply(next); err != nil {
 			return AppState{}, err
 		}
 	}
+	rollback := func(err error) error {
+		if a.server != nil {
+			if restore := a.server.Apply(previous); restore != nil {
+				return fmt.Errorf("%v (restore settings: %v)", err, restore)
+			}
+		}
+		return err
+	}
+	if startupChanged {
+		if err := configureSystemStartup(next.StartWithWindows); err != nil {
+			return AppState{}, rollback(err)
+		}
+	}
+	if err := config.Save(next); err != nil {
+		if startupChanged {
+			if restore := configureSystemStartup(previous.StartWithWindows); restore != nil {
+				err = fmt.Errorf("%v (restore startup: %v)", err, restore)
+			}
+		}
+		return AppState{}, rollback(err)
+	}
+	a.configMu.Lock()
+	a.config = next
+	a.configMu.Unlock()
 	return a.GetState(), nil
 }
 
